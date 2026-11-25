@@ -18,7 +18,7 @@
         "survos/jsonl-bundle": "^2.5",
         "survos/search-bundle": "^2.45.7",
         "symfony/ux-router": "^3.6",
-        "twig/string-extra": "^3.20",
+        "twig/string-extra": "^3.20|^4.0",
         "zenstruck/bytes": "^1.1",
         "symfony/ai-agent": "^1.0.0-beta1",
         "symfony/config": "^8.1",
