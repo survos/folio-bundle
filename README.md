@@ -157,6 +157,61 @@ records retain the compact DuckDB presentation. Image rendering uses
 
 ## Downloading reader snapshots
 
+Web requests observe the saved catalog through `FolioCatalogClient::readPublished()`;
+they never refresh it over HTTP, even when its TTL expires. The application's existing
+sync command/scheduler must populate and refresh that catalog (`synchronize()` or
+`refresh()`). A missing cache is marked stale, not treated as an authoritative withdrawal.
+Publication revision changes still invalidate reader handles on the next normal request.
+Profiler and debug-toolbar requests skip publication observation entirely. CLI callers of
+`all()` retain the TTL-based refresh behavior.
+
 `folio:pull --dataset=provider/code` now downloads a dfolio from the Harvest catalog,
 using the local Flysystem source first. SQLite download and expansion requires
 `--archive`. See [pull configuration and migration notes](docs/folio-pull.md).
+
+### Optional publication-scoped MCP corpus
+
+`Corpus\ArticleCorpusInterface` separates corpus retrieval from the MCP transport and
+from an application's publication catalog and URLs. `Corpus\FolioArticleQueries`
+provides bounded, parameterized reads of the existing dfolio article projection,
+including exact coverage by record kind. Source blocks are never rewritten.
+
+Install `symfony/mcp-bundle` (tested with 1.0.0-beta1 / `mcp/sdk` 0.9), implement and
+alias `Survos\FolioBundle\Corpus\ArticleCorpusInterface` to your authorized corpus
+adapter, and enable:
+
+```yaml
+survos_folio:
+    corpus_mcp:
+        enabled: true
+        default_publication: your-publication
+mcp:
+    servers:
+        newspapers:
+            registry: 'Survos\FolioBundle\Mcp\'
+            http:
+                path: /mcp/newspapers
+                allowed_hosts: ['your-domain.example']
+```
+
+Import the MCP bundle's routes using `type: mcp`. This integration is disabled by
+default and requires no SDK for applications that do not enable it. The adapter
+must enforce publication access for **every** method, including direct article
+retrieval. No arbitrary SQL, filenames or source URLs are accepted by these tools.
+
+Tools: `list_publications`, `archive_coverage`, `find_articles`, `get_article`.
+`find_articles(mode: lexical|semantic)` passes the explicit mode to the adapter;
+unsupported semantic search must fail rather than silently become lexical search.
+Adapters return source reader URLs, build revision, issue/date, record kind and
+retrieval mode. Embedding profiles belong to the sidecar, not the chat model.
+An Elasticsearch-backed adapter can implement the same contract without dfolios.
+
+To prepare article vectors, install `survos/ai-embed-bundle` and pass an authorized,
+read-only dfolio connection to `Corpus\FolioArticleEmbeddingManifest::prepare()`
+with its code, file SHA-256 and EmbeddingService. It queues content-addressed
+requests in the existing embedding cache, excludes ads/unresolved fragments, and
+returns a manifest preserving each article/issue ID, kind, title and text hash.
+It makes no provider calls and never modifies source blocks or the folio. Submit
+and reconcile using the existing embedding batch service, then create a ready-only
+EmbeddingSnapshot and add its `snapshotSha256` to the manifest. Publish only when
+all manifest documents' chunks are ready. Keep the manifest and snapshot together.

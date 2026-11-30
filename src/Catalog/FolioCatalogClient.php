@@ -86,6 +86,28 @@ final class FolioCatalogClient implements \Symfony\Contracts\Service\ResetInterf
     }
 
     /**
+     * Observe the sync workflow's last published catalog without contacting the hub.
+     * Web requests must not turn an expired (or missing) catalog into a remote fetch.
+     * Seeding entries also keeps subsequent all()/find() calls local for this request.
+     *
+     * @return list<FolioCatalogEntry>
+     */
+    public function readPublished(): array
+    {
+        $saved = $this->readCache();
+        $entries = $this->cachedEntries($saved);
+        $this->fetchedAt = null !== $saved ? (int) ($saved['fetchedAt'] ?? 0) ?: null : null;
+        $this->stale = null === $this->fetchedAt || time() - $this->fetchedAt >= $this->ttl;
+        // A missing/corrupt cache is not an authoritative withdrawal. Only a valid
+        // catalog, including a deliberately empty one, may invalidate publications.
+        if (null !== $saved) {
+            $this->observe($entries, $entries);
+        }
+
+        return $this->entries = $entries;
+    }
+
+    /**
      * Every published folio.
      *
      * @return list<FolioCatalogEntry>

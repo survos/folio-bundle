@@ -55,7 +55,8 @@
         "symfony/ux-leaflet-map": "Draws the folio map page (survos_folio_map); without it the page explains what is missing.",
         "api-platform/core": "Required for the PhotoGrid Twig component's data source (Row's #[ApiResource]).",
         "presta/sitemap-bundle": "For folio:sitemap \u2014 static per-folio XML sitemaps of item pages.",
-        "survos/bookmark-bundle": "Required when bookmark_class and folder_class are configured; install and configure the bookmark owner explicitly."
+        "survos/bookmark-bundle": "Required when bookmark_class and folder_class are configured; install and configure the bookmark owner explicitly.",
+        "symfony/mcp-bundle": "Optional corpus MCP transport; enable corpus_mcp and supply ArticleCorpusInterface (mcp/sdk ^0.9)."
     },
     "autoload": {
         "psr-4": {

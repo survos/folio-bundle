@@ -108,6 +108,9 @@ final class SurvosFolioBundle extends AbstractUxBundle
         $children = $definition->rootNode()->children();
         $this->addRouteOptions($children, '/folio');
         $children
+            ->arrayNode('corpus_mcp')->canBeEnabled()->children()
+                ->scalarNode('default_publication')->defaultValue('')->end()
+            ->end()->end()
             ->booleanNode('admin_navbar_menu')->defaultTrue()
                 ->info('Set false to disable this bundle\'s admin navbar menu entries.')
             ->end()
@@ -291,6 +294,14 @@ final class SurvosFolioBundle extends AbstractUxBundle
         $builder->setParameter('survos_folio.local_passthrough', $config['local_passthrough']);
         $builder->setParameter('survos_folio.data_dir', $config['data_dir']);
         $services = $container->services();
+        $services->set(Corpus\FolioArticleQueries::class);
+        if ($config['corpus_mcp']['enabled']) {
+            if (!class_exists(\Mcp\Capability\Attribute\McpTool::class)) {
+                throw new \LogicException('Corpus MCP requires mcp/sdk ^0.9 and symfony/mcp-bundle.');
+            }
+            $services->set(Mcp\NewspaperTools::class)->autowire()->autoconfigure()
+                ->arg('$defaultPublication', $config['corpus_mcp']['default_publication']);
+        }
         $services->set(Service\FolioSnapshotPuller::class)->autowire();
 
         // The one hub-catalog reader (src/Catalog). Registered unconditionally: it is HTTP only,

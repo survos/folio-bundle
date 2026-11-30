@@ -48,8 +48,8 @@ final class FolioPublicationInvalidationTest extends TestCase
                 $events[$index][] = $event;
             });
             $workers[] = new FolioCatalogClient(new MockHttpClient(static fn () => throw new \LogicException('Must use shared cache')),
-                'https://harvest.test', $this->file, events: $dispatcher);
-            $workers[$index]->all();
+                'https://harvest.test', $this->file, ttl: 0, events: $dispatcher);
+            $this->beginRequest($workers[$index]);
         }
         $events = [[], []];
         $publisher->refresh();
@@ -121,12 +121,70 @@ final class FolioPublicationInvalidationTest extends TestCase
         self::assertSame(2, $calls);
     }
 
-    private function beginRequest(FolioCatalogClient $worker): void
+    public function testMissingCatalogDoesNotFetchDuringRequest(): void
+    {
+        $http = new MockHttpClient(static fn () => throw new \LogicException('No request-time fetch'));
+        $worker = new FolioCatalogClient($http, 'https://harvest.test', $this->file);
+        $this->beginRequest($worker);
+        self::assertSame([], $worker->all());
+        self::assertTrue($worker->isStale());
+        self::assertSame(0, $http->getRequestsCount());
+    }
+
+    public function testProfilerPathsDoNotReadCatalog(): void
+    {
+        $publisher = new FolioCatalogClient(new MockHttpClient([
+            new MockResponse(json_encode([self::entry('news/a', 'first')])),
+            new MockResponse(json_encode([self::entry('news/a', 'second')])),
+        ]), 'https://harvest.test', $this->file);
+        $publisher->refresh();
+        $dispatcher = new EventDispatcher();
+        $changes = [];
+        $dispatcher->addListener(FolioPublicationChangedEvent::class, static function ($event) use (&$changes): void {
+            $changes[] = $event;
+        });
+        $worker = new FolioCatalogClient(new MockHttpClient(), 'https://harvest.test', $this->file, events: $dispatcher);
+        $this->beginRequest($worker);
+        $publisher->refresh();
+        $this->beginRequest($worker, '/_wdt/abc123');
+        $this->beginRequest($worker, '/_profiler/abc123');
+        self::assertSame([], $changes);
+        $this->beginRequest($worker);
+        self::assertCount(1, $changes);
+    }
+
+    public function testCorruptCatalogDoesNotAnnounceWithdrawals(): void
+    {
+        $publisher = new FolioCatalogClient(new MockHttpClient([
+            new MockResponse(json_encode([self::entry('news/a', 'first')])),
+        ]), 'https://harvest.test', $this->file);
+        $publisher->refresh();
+        $saved = file_get_contents($this->file);
+        $dispatcher = new EventDispatcher();
+        $changes = [];
+        $dispatcher->addListener(FolioPublicationChangedEvent::class, static function ($event) use (&$changes): void {
+            $changes[] = $event;
+        });
+        $http = new MockHttpClient(static fn () => throw new \LogicException('No request-time fetch'));
+        $worker = new FolioCatalogClient($http, 'https://harvest.test', $this->file, events: $dispatcher);
+        $this->beginRequest($worker);
+        file_put_contents($this->file, '{broken');
+        $this->beginRequest($worker);
+        self::assertTrue($worker->isStale());
+        self::assertSame([], $changes);
+        file_put_contents($this->file, $saved);
+        $this->beginRequest($worker);
+        self::assertCount(1, $worker->all());
+        self::assertSame([], $changes);
+        self::assertSame(0, $http->getRequestsCount());
+    }
+
+    private function beginRequest(FolioCatalogClient $worker, string $path = '/'): void
     {
         $listener = new \Survos\FolioBundle\EventListener\FolioPublicationRefreshListener($worker);
         $listener->onRequest(new \Symfony\Component\HttpKernel\Event\RequestEvent(
             $this->createStub(\Symfony\Component\HttpKernel\HttpKernelInterface::class),
-            \Symfony\Component\HttpFoundation\Request::create('/'),
+            \Symfony\Component\HttpFoundation\Request::create($path),
             \Symfony\Component\HttpKernel\HttpKernelInterface::MAIN_REQUEST,
         ));
     }

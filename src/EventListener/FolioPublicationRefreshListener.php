@@ -18,9 +18,15 @@ final readonly class FolioPublicationRefreshListener
     #[AsEventListener(priority: 512)]
     public function onRequest(RequestEvent $event): void
     {
-        if ($event->isMainRequest()) {
-            $this->catalog->reset();
-            $this->catalog->all();
+        if (!$event->isMainRequest()) {
+            return;
         }
+        // Runs before routing: use the path, not the as-yet unset route name.
+        $path = $event->getRequest()->getPathInfo();
+        if (preg_match('{^/_(?:wdt|profiler)(?:/|$)}', $path)) {
+            return;
+        }
+        $this->catalog->reset();
+        $this->catalog->readPublished();
     }
 }
