@@ -38,6 +38,10 @@ final class RightsClassifierTest extends TestCase
         yield 'all rights reserved' => [['All rights reserved'], 'In copyright'];
         yield 'Te Papa RR-F' => [['RR-F'], 'In copyright'];
         yield 'public domain' => [['Public Domain'], 'Public domain'];
+        yield 'PDM wording without URI' => [['This work has been identified as being free of known restrictions under copyright law, including all related and neighboring rights.'], 'Public domain'];
+        yield 'CC prose' => [['This work is licensed under a Creative Commons Attribution-NonCommercial 4.0 International License.'], 'CC BY-NC'];
+        yield 'CC prose SA' => [['Creative Commons Attribution-NonCommercial-ShareAlike'], 'CC BY-NC-SA'];
+        yield 'CC prose ND' => [['Creative Commons Attribution-NoDerivatives 4.0'], 'CC BY-ND'];
         yield 'cultural' => [['Cultural permissions apply'], 'Other'];
         yield 'nothing' => [[null, '', []], null];
     }

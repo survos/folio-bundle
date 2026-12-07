@@ -86,8 +86,18 @@ final class RightsClassifier
 
     private static function fromProse(string $text): string
     {
+        if (preg_match('~creative\s+commons\s+attribution((?:[\s-]+(?:non-?commercial|share-?alike|no-?derivatives|no-?derivs))*)~i', $text, $m)) {
+            preg_match_all('~non-?commercial|share-?alike|no-?deriv~i', $m[1], $parts);
+
+            return self::cc(['by', ...array_map(static fn (string $p): string => match (strtolower($p[0])) {
+                'n' => str_starts_with(strtolower($p), 'nod') ? 'nd' : 'nc', default => 'sa'
+            }, $parts[0])]);
+        }
+
         return match (true) {
             (bool) preg_match('~public\s+domain~i', $text) => self::PUBLIC_DOMAIN,
+            // The Public Domain Mark's own wording, often pasted without its URI.
+            (bool) preg_match('~free\s+of\s+known\s+restrictions\s+under\s+copyright~i', $text) => self::PUBLIC_DOMAIN,
             (bool) preg_match('~no\s+(?:known\s+)?(?:copyright|restrictions)|unrestricted~i', $text) => self::NO_KNOWN_RESTRICTIONS,
             (bool) preg_match('~not\s+(?:been\s+)?evaluated|undetermined|unknown|untraced~i', $text) => self::NOT_EVALUATED,
             (bool) preg_match('~copyright|all\s+rights\s+reserved|©|\(c\)|^RR-~i', $text) => self::IN_COPYRIGHT,
