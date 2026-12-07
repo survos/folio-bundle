@@ -19,6 +19,8 @@ final class DuckDbFolioExporter
     /** Name of the source SQLite folio while DuckDB has it attached. */
     private const string SOURCE = 'folio_source';
     public const string DEFAULT_MEMORY_LIMIT = '6GB';
+    /** A document column with more distinct key paths than this is stored as VARIANT without shredding; see variantPaths(). */
+    public const int MAX_SHREDDED_PATHS = 1000;
     /** Bytes of source JSON per INSERT when materializing a DTO table; see the comment where it is used. */
     private const int DTO_BATCH_BYTES = 256 * 1024;
 
@@ -69,7 +71,9 @@ final class DuckDbFolioExporter
             }
             // DuckDB defaults to ~80% of the machine's RAM; an export shares the host with the apps, so cap it
             // and let it spill beside the target instead. DUCKDB_MEMORY_LIMIT overrides (e.g. 12GB, or 0 for DuckDB's default).
-            $limit = (string) (getenv('DUCKDB_MEMORY_LIMIT') ?: self::DEFAULT_MEMORY_LIMIT);
+            // Not ?: -- PHP treats the string '0' as false, which would turn "no cap" back into the default.
+            $limit = trim((string) getenv('DUCKDB_MEMORY_LIMIT'));
+            $limit = '' === $limit ? self::DEFAULT_MEMORY_LIMIT : $limit;
             if ('0' !== $limit) {
                 if (!preg_match('/^\d+(?:\.\d+)?\s?(?:KB|MB|GB|TB|KiB|MiB|GiB|TiB)$/i', $limit)) {
                     throw new \InvalidArgumentException('DUCKDB_MEMORY_LIMIT must look like 6GB, or be 0.');
@@ -255,9 +259,24 @@ final class DuckDbFolioExporter
             // Converted last, because the steps above read them as JSON text.
             $db->exec('DETACH '.self::SOURCE);
             DuckDbDocumentStorage::finish($db);
+            // Flush everything written so far, so each column's checkpoint below holds only that column.
+            $db->exec('CHECKPOINT');
             foreach (self::DOCUMENT_COLUMNS as $column) {
                 if ((bool) $db->query("SELECT count(*) FROM information_schema.columns WHERE table_catalog = current_database() AND table_schema = 'main' AND table_name = 'item' AND column_name = ".$db->quote($column))->fetchColumn()) {
+                    // VARIANT shreds every distinct key path into its own sub-column when it checkpoints. A document whose keys
+                    // are data (a newspaper page's layout slots are keyed by block id: 6,776 paths across one paper) makes
+                    // thousands of sub-columns, and that checkpoint needs gigabytes for megabytes of JSON. Such a column is
+                    // stored as VARIANT without shredding: the same type and values, read by scanning the document.
+                    $wide = 'VARIANT' === $storage && self::variantPaths($db, $column) > self::MAX_SHREDDED_PATHS;
+                    if ($wide) {
+                        $db->exec('SET variant_minimum_shredding_size = -1');
+                    }
                     $db->exec('ALTER TABLE item ALTER COLUMN '.self::identifier($column).' SET DATA TYPE '.$storage.' USING CAST(CAST('.self::identifier($column).' AS JSON) AS '.$storage.')');
+                    // Shredding is decided at checkpoint, so the setting must still hold when this column is written.
+                    $db->exec('CHECKPOINT');
+                    if ($wide) {
+                        $db->exec('RESET variant_minimum_shredding_size');
+                    }
                 }
             }
             if ((bool) $db->query("SELECT count(*) FROM information_schema.columns WHERE table_catalog = current_database() AND table_schema = 'main' AND table_name = 'page' AND column_name = 'row_id'")->fetchColumn()) {
@@ -302,6 +321,20 @@ final class DuckDbFolioExporter
     public static function blockSize(int $bytes): int
     {
         return $bytes < self::SMALL_DFOLIO_BYTES ? 16384 : 65536;
+    }
+
+    /** Distinct leaf paths across a JSON column of item: the number of sub-columns VARIANT would shred it into. */
+    public static function variantPaths(\PDO $db, string $column): int
+    {
+        $structure = $db->query('SELECT json_group_structure(CAST('.self::identifier($column).' AS JSON))::VARCHAR FROM item')->fetchColumn();
+        if (!is_string($structure) || '' === $structure) {
+            return 0;
+        }
+        $leaves = static function (mixed $node) use (&$leaves): int {
+            return is_array($node) && [] !== $node ? array_sum(array_map($leaves, $node)) : 1;
+        };
+
+        return $leaves(json_decode($structure, true, flags: JSON_THROW_ON_ERROR));
     }
 
     /** @param array<string,string> $shape */

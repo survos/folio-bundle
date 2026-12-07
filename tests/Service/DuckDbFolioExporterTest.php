@@ -113,6 +113,32 @@ final class DuckDbFolioExporterTest extends TestCase
         self::assertTrue((new DuckDbFolioComparator())->compare($this->dir.'/fixture.folio', $result['path'])['matched']);
     }
 
+    public function testADocumentKeyedByDataIsStoredWithoutShreddingAndRoundTrips(): void
+    {
+        // A page layout keyed by block id: each key is a value, so VARIANT would shred it into one sub-column per block.
+        $slots = [];
+        for ($i = 1; $i <= DuckDbFolioExporter::MAX_SHREDDED_PATHS + 500; ++$i) {
+            $slots['TB'.$i] = ['column' => $i % 7, 'span' => 1];
+        }
+        $data = ['id' => '002', 'year' => 1851, 'analysis' => ['slots' => $slots]];
+        $source = new \PDO('sqlite:'.$this->dir.'/fixture.folio');
+        $source->prepare('INSERT INTO item(id,core_id,local_id,dto_type,dto_data) VALUES (?,?,?,?,?)')->execute(['fixture:obj:002', 'fixture:obj', '002', 'painting', json_encode($data, JSON_THROW_ON_ERROR)]);
+        $source = null;
+        $result = (new DuckDbFolioExporter())->export($this->dir.'/fixture.folio', $this->dir.'/fixture.dfolio');
+        $db = (new DuckDbCompanion($result['path'], 'build-a', 1))->open();
+        self::assertSame('VARIANT', $db->query("SELECT typeof(dto_data) FROM _item_storage WHERE local_id = '002'")->fetchColumn());
+        $restored = json_decode($db->query("SELECT dto_data::JSON::VARCHAR FROM item WHERE local_id = '002'")->fetchColumn(), true);
+        self::assertEquals($slots, $restored['analysis']['slots']);
+        self::assertTrue((new DuckDbFolioComparator())->compare($this->dir.'/fixture.folio', $result['path'])['matched']);
+    }
+
+    public function testVariantPathsCountsLeavesAcrossDocuments(): void
+    {
+        $db = new \PDO('duckdb::memory:');
+        $db->exec("CREATE TABLE item (dto_data VARCHAR); INSERT INTO item VALUES ('{\"a\":1,\"b\":{\"c\":2}}'), ('{\"a\":3,\"d\":[1,2]}'), (NULL)");
+        self::assertSame(3, DuckDbFolioExporter::variantPaths($db, 'dto_data'));
+    }
+
     public function testInvalidDocumentStorageLeavesPublishedFileUntouched(): void
     {
         $previous = getenv('DUCKDB_DOCUMENT_STORAGE');
