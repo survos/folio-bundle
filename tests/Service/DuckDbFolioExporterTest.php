@@ -57,14 +57,89 @@ final class DuckDbFolioExporterTest extends TestCase
         $db->exec('DELETE FROM item');
     }
 
-    public function testItemHasAPrimaryKeyAndPagesAreIndexedByRow(): void
+    public function testMultipleJsonBatchesPreserveTextAndExplicitNulls(): void
+    {
+        $source = new \PDO('sqlite:'.$this->dir.'/fixture.folio');
+        $insert = $source->prepare('INSERT INTO item(id,core_id,local_id,dto_type,dto_data,extras) VALUES (?, ?, ?, ?, ?, ?)');
+        $source->beginTransaction();
+        for ($i = 0; $i < 300; ++$i) {
+            $id = 'batch-'.$i;
+            $insert->execute(['fixture:obj:'.$id, 'fixture:obj', $id, 'painting', json_encode([
+                'id' => $id, 'title' => $id, 'description' => str_repeat('Retained text '.$i.' ', 6000),
+                'year' => null, 'aiTasks' => ['observe'],
+            ], JSON_THROW_ON_ERROR), '{}']);
+        }
+        $source->commit();
+        $source = null;
+        $previousStorage = getenv('DUCKDB_DOCUMENT_STORAGE');
+        putenv('DUCKDB_DOCUMENT_STORAGE=JSON');
+        $previous = getenv('DUCKDB_MEMORY_LIMIT');
+        putenv('DUCKDB_MEMORY_LIMIT=1GB');
+        try {
+            $result = (new DuckDbFolioExporter())->export($this->dir.'/fixture.folio', $this->dir.'/fixture.dfolio');
+            self::assertSame(301, $result['counts']['dto.painting']);
+            self::assertTrue((new DuckDbFolioComparator())->compare($this->dir.'/fixture.folio', $result['path'])['matched']);
+            $db = (new DuckDbCompanion($result['path'], 'build-a', 1))->open();
+            self::assertSame('JSON', $db->query('SELECT typeof(dto_data) FROM _item_storage LIMIT 1')->fetchColumn());
+            self::assertSame(300, (int) $db->query('SELECT count(*) FROM dto.painting WHERE year IS NULL')->fetchColumn());
+            self::assertSame(str_repeat('Retained text 299 ', 6000), $db->query("SELECT description FROM dto.painting WHERE title = 'batch-299'")->fetchColumn());
+        } finally {
+            putenv(false === $previousStorage ? 'DUCKDB_DOCUMENT_STORAGE' : 'DUCKDB_DOCUMENT_STORAGE='.$previousStorage);
+            putenv(false === $previous ? 'DUCKDB_MEMORY_LIMIT' : 'DUCKDB_MEMORY_LIMIT='.$previous);
+        }
+    }
+
+    public function testTypedSegmentsAndTextRoundTripWithoutVariantDuplication(): void
+    {
+        $segments = [
+            ['id' => 's1', 'kind' => 'paragraph', 'order' => 0, 'text' => "Long text 雪\nnext line", 'anchors' => [['page' => 0, 'sourceBlockId' => 'b1', 'box' => [1, 2, 3, 4]]], 'captions' => []],
+            ['id' => 's2', 'kind' => 'headline', 'order' => 1, 'text' => null, 'confidence' => null, 'anchors' => []],
+        ];
+        $data = ['id' => 'story', 'title' => 'Headline', 'ocrText' => str_repeat('Full body ', 1000), 'segments' => $segments, 'customMetadata' => ['reviewed' => false]];
+        $source = new \PDO('sqlite:'.$this->dir.'/fixture.folio');
+        $source->prepare('INSERT INTO item(id,core_id,local_id,dto_type,dto_data) VALUES (?,?,?,?,?)')->execute(['fixture:article:story', 'fixture:article', 'story', 'document', json_encode($data, JSON_THROW_ON_ERROR)]);
+        $source = null;
+        $result = (new DuckDbFolioExporter())->export($this->dir.'/fixture.folio', $this->dir.'/fixture.dfolio');
+        $db = (new DuckDbCompanion($result['path'], 'build-a', 1))->open();
+        $stored = json_decode($db->query("SELECT dto_data::JSON::VARCHAR FROM _item_storage WHERE local_id='story'")->fetchColumn(), true);
+        self::assertArrayNotHasKey('segments', $stored);
+        self::assertArrayNotHasKey('ocrText', $stored);
+        self::assertArrayNotHasKey('title', $stored);
+        self::assertSame(['reviewed' => false], $stored['customMetadata']);
+        self::assertSame('VARCHAR', $db->query("SELECT typeof(_segments[1].text) FROM _item_storage WHERE local_id='story'")->fetchColumn());
+        self::assertSame('MAP(VARCHAR, VARCHAR)', $db->query('SELECT typeof(_text_values) FROM _item_storage LIMIT 1')->fetchColumn());
+        $restored = json_decode($db->query("SELECT dto_data::JSON::VARCHAR FROM item WHERE local_id='story'")->fetchColumn(), true);
+        self::assertEquals($data, $restored);
+        self::assertTrue((new DuckDbFolioComparator())->compare($this->dir.'/fixture.folio', $result['path'])['matched']);
+    }
+
+    public function testInvalidDocumentStorageLeavesPublishedFileUntouched(): void
+    {
+        $previous = getenv('DUCKDB_DOCUMENT_STORAGE');
+        file_put_contents($this->dir.'/fixture.dfolio', 'previous snapshot');
+        putenv('DUCKDB_DOCUMENT_STORAGE=invalid');
+        try {
+            try {
+                (new DuckDbFolioExporter())->export($this->dir.'/fixture.folio', $this->dir.'/fixture.dfolio');
+                self::fail('Invalid storage must fail before exporting.');
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString('DUCKDB_DOCUMENT_STORAGE', $error->getMessage());
+                self::assertSame('previous snapshot', file_get_contents($this->dir.'/fixture.dfolio'));
+                self::assertSame([], glob($this->dir.'/.dfolio-export-*') ?: []);
+            }
+        } finally {
+            putenv(false === $previous ? 'DUCKDB_DOCUMENT_STORAGE' : 'DUCKDB_DOCUMENT_STORAGE='.$previous);
+        }
+    }
+
+    public function testItemHasAUniqueIdentityIndexAndPagesAreIndexedByRow(): void
     {
         $source = new \PDO('sqlite:'.$this->dir.'/fixture.folio');
         $source->exec("ALTER TABLE page ADD COLUMN row_id TEXT; UPDATE page SET row_id = 'fixture:obj:001'");
         $source = null;
         $result = (new DuckDbFolioExporter())->export($this->dir.'/fixture.folio', $this->dir.'/fixture.dfolio');
         $db = (new DuckDbCompanion($result['path'], 'build-a', 1))->open();
-        self::assertSame('[id]', $db->query("SELECT constraint_column_names::VARCHAR FROM duckdb_constraints() WHERE table_name = 'item' AND constraint_type = 'PRIMARY KEY'")->fetchColumn());
+        self::assertSame('[id]', $db->query("SELECT expressions::VARCHAR FROM duckdb_indexes() WHERE table_name = '_item_storage' AND is_unique")->fetchColumn());
         self::assertSame(1, (int) $db->query("SELECT count(*) FROM duckdb_indexes() WHERE table_name = 'page' AND expressions::VARCHAR = '[row_id]'")->fetchColumn());
         self::assertSame('p1', $db->query("SELECT id FROM page WHERE row_id = 'fixture:obj:001'")->fetchColumn());
         self::assertTrue((new DuckDbFolioComparator())->compare($this->dir.'/fixture.folio', $result['path'])['matched']);

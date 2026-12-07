@@ -215,3 +215,27 @@ It makes no provider calls and never modifies source blocks or the folio. Submit
 and reconcile using the existing embedding batch service, then create a ready-only
 EmbeddingSnapshot and add its `snapshotSha256` to the manifest. Publish only when
 all manifest documents' chunks are ready. Keep the manifest and snapshot together.
+
+### Large DuckDB exports
+
+`DuckDbFolioExporter` uses two workers and materializes small source-JSON batches
+before expanding typed DTO columns. Batches commit independently inside an
+unpublished temporary file; the completed dfolio still replaces its target atomically.
+`DUCKDB_MEMORY_LIMIT` defaults to `6GB` and permits disk spilling.
+
+The physical `_item_storage` table keeps declared string fields in
+`_text_values MAP(VARCHAR, VARCHAR)`, and segments in `_segments STRUCT[]` with
+typed order, kind, VARCHAR text, confidence and typed anchor lists. Presence lists
+preserve omitted fields versus explicit nulls. Segment captions retain their
+existing flexible JSON contract. Coordinates still live in the separate rendition
+for newspaper exports. Unknown segment/anchor fields fail rather than disappear.
+
+Only remaining document metadata is stored as VARIANT. The read-only `item` view
+reconstructs the original document interface on demand; it does not persist a
+second VARIANT copy of the text or segments. Scalar DTO projections remain typed;
+segments are not duplicated into a JSON DTO column. `_item_storage.id` retains the
+unique identity index. Consumers should query `item`, not depend on its being a base table.
+
+`DUCKDB_DOCUMENT_STORAGE=JSON` remains an explicit diagnostic fallback for metadata;
+the default and the local RappNews build use VARIANT. Large snapshots skip the
+optional whole-database packing copy to avoid repeating its memory cost.

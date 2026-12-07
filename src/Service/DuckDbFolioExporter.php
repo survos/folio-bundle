@@ -20,10 +20,7 @@ final class DuckDbFolioExporter
     private const string SOURCE = 'folio_source';
     public const string DEFAULT_MEMORY_LIMIT = '6GB';
     /** Bytes of source JSON per INSERT when materializing a DTO table; see the comment where it is used. */
-    private const int DTO_BATCH_BYTES = 2 * 1024 * 1024;
-    /** Types whose documents average under DTO_SMALL_DOC bytes take much larger batches (measured ~26% faster on museum rows). */
-    private const int DTO_BATCH_BYTES_SMALL = 32 * 1024 * 1024;
-    private const int DTO_SMALL_DOC = 64 * 1024;
+    private const int DTO_BATCH_BYTES = 256 * 1024;
 
     /** Bytes of JSON ingested per statement when copying a source table; see where it is used. */
     private const int INGEST_CHUNK_BYTES = 32 * 1024 * 1024;
@@ -39,6 +36,10 @@ final class DuckDbFolioExporter
     {
         if (!is_file($folio) || !DuckDbFolioFile::accepts($target) || !is_dir(dirname($target))) {
             throw new \InvalidArgumentException('Supply an existing folio and a local .dfolio or .duckdb target directory.');
+        }
+        $storage = strtoupper((string) (getenv('DUCKDB_DOCUMENT_STORAGE') ?: 'VARIANT'));
+        if (!in_array($storage, ['JSON', 'VARIANT'], true)) {
+            throw new \InvalidArgumentException('DUCKDB_DOCUMENT_STORAGE must be JSON or VARIANT.');
         }
         $source = new \PDO('sqlite:file:'.$folio.'?mode=ro', options: [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
         $source->beginTransaction(); // Pin one SQLite revision for the entire export.
@@ -76,12 +77,16 @@ final class DuckDbFolioExporter
                 $db->exec('SET memory_limit = '.$db->quote($limit));
                 $db->exec('SET temp_directory = '.$db->quote($directory.'/spill'));
             }
+            // Bound parallel JSON conversion independently of the host CPU count.
+            $db->exec('SET threads = 2');
+            $db->exec('SET preserve_insertion_order = false');
             // DuckDB reads the SQLite folio itself. Columns arrive as text and are cast to the declared types below, so
             // a value that does not fit its column fails the export instead of being guessed.
             $db->exec('LOAD sqlite_scanner');
             $db->exec('SET sqlite_all_varchar = true');
             $db->exec('ATTACH '.$db->quote($folio).' AS '.self::SOURCE.' (TYPE sqlite, READ_ONLY)');
-            $db->beginTransaction();
+            // This unpublished temporary file needs no collection-wide transaction.
+            // Commit bounded batches so dropped JSON intermediates can be reclaimed.
             if (null !== $publishRend) {
                 $refs = (new DuckDbRenditionExporter())->export($source, $identity[0]['build_id'], $directory, $publishRend);
                 $db->exec('CREATE TABLE _renditions(issue_id VARCHAR PRIMARY KEY, uri VARCHAR, sha256 VARCHAR, bytes BIGINT, build_id VARCHAR)');
@@ -91,6 +96,7 @@ final class DuckDbFolioExporter
                 }
                 unset($insert);
             }
+            $contracts = [];
             $counts = isset($refs) ? ['main._renditions' => count($refs)] : [];
             foreach (self::tables($source) as $table) {
                 $shape = [];
@@ -103,7 +109,7 @@ final class DuckDbFolioExporter
                         default => 'VARCHAR',
                     };
                 }
-                if (null === $publishRend || !in_array($table, ['item', 'page'], true)) {
+                if ('item' !== $table && (null === $publishRend || 'page' !== $table)) {
                     // sqlite_query() rather than the attached table: it also returns generated columns (item.sort_key).
                     $casts = $names = [];
                     foreach ($shape as $name => $type) {
@@ -118,6 +124,9 @@ final class DuckDbFolioExporter
                 }
                 // A newspaper's item and page rows lose their geometry to the rend, row by row, in PHP.
                 $file = $directory.'/table.jsonl';
+                if ('item' === $table) {
+                    $shape += DuckDbDocumentStorage::shape();
+                }
                 $structure = $db->quote(json_encode($shape, JSON_THROW_ON_ERROR));
                 // DuckDB's JSON reader holds several times the size of what it ingests, outside the buffer pool, so one
                 // statement over a whole table makes the export's memory grow with the table. Ingest bounded chunks instead.
@@ -133,6 +142,11 @@ final class DuckDbFolioExporter
                     foreach ($source->query('SELECT * FROM '.self::identifier($table), \PDO::FETCH_ASSOC) as $row) {
                         if (null !== $publishRend && in_array($table, ['item', 'page'], true)) {
                             [$row] = NewspaperGeometry::splitRow($table, $row);
+                        }
+                        if ('item' === $table) {
+                            $type = $row['dto_type'];
+                            $contract = $contracts[$type] ??= $this->schema->structure($this->types->classForType($type) ?? throw new \RuntimeException('Unknown DTO type: '.$type));
+                            $row = DuckDbDocumentStorage::prepare($row, $contract);
                         }
                         $line = json_encode($row, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)."\n";
                         fwrite($handle, $line);
@@ -165,6 +179,8 @@ final class DuckDbFolioExporter
                 $counts['main.'.$table] = $count;
                 self::linkOrdinal($db, $table, $shape);
             }
+            // The ingest closure captures this PDO; release it before closing the database.
+            unset($ingest);
             // A newspaper's grouping is group rows and links; project them into tables a reader can prune by issue.
             if (isset($refs) || DuckDbGroupingProjection::hasGroups($db)) {
                 $counts += DuckDbGroupingProjection::materialize($db);
@@ -178,6 +194,8 @@ final class DuckDbFolioExporter
             foreach ($source->query('SELECT DISTINCT dto_type FROM item ORDER BY dto_type')->fetchAll(\PDO::FETCH_COLUMN) as $type) {
                 $class = $this->types->classForType($type) ?? throw new \RuntimeException('No DTO contract for '.$type);
                 $shape = $this->schema->structure($class);
+                // Segments have their own fixed STRUCT[] storage, not a duplicate JSON projection.
+                unset($shape['segments']);
                 if (array_key_exists('_itemId', $shape) || array_key_exists('_coreId', $shape)) {
                     throw new \LogicException('DTO uses a reserved identity column.');
                 }
@@ -216,11 +234,15 @@ final class DuckDbFolioExporter
                 // one statement, and even in batches counted in rows. Fill the table in batches bounded by source bytes.
                 $select = 'SELECT id AS "_itemId", core_id AS "_coreId", unnest(json_transform_strict('.$payload.', '.$db->quote($structure).')) FROM item WHERE dto_type = '.$db->quote($type);
                 $db->exec('CREATE TABLE '.$table.' AS '.$select.' LIMIT 0');
-                $averageDoc = (float) $db->query('SELECT avg(length(dto_data)) FROM item WHERE dto_type = '.$db->quote($type))->fetchColumn();
-                $batchBytes = $averageDoc < self::DTO_SMALL_DOC ? self::DTO_BATCH_BYTES_SMALL : self::DTO_BATCH_BYTES;
-                $batches = $db->query('SELECT min(rowid), max(rowid) FROM (SELECT rowid, floor(sum(length(dto_data)) OVER (ORDER BY rowid) / '.$batchBytes.') AS bucket FROM item WHERE dto_type = '.$db->quote($type).') GROUP BY bucket ORDER BY 1')->fetchAll(\PDO::FETCH_NUM);
+                $batches = $db->query('SELECT min(rowid), max(rowid) FROM (SELECT rowid, floor(sum(length(dto_data)) OVER (ORDER BY rowid) / '.self::DTO_BATCH_BYTES.') AS bucket FROM item WHERE dto_type = '.$db->quote($type).') GROUP BY bucket ORDER BY 1')->fetchAll(\PDO::FETCH_NUM);
                 foreach ($batches as [$first, $last]) {
-                    $db->exec('INSERT INTO '.$table.' '.$select.' AND rowid BETWEEN '.(int) $first.' AND '.(int) $last);
+                    $db->beginTransaction();
+                    // Materialize before JSON expansion: a WHERE on the projection itself
+                    // does not provide a hard boundary for the optimizer's intermediates.
+                    $db->exec('CREATE TEMP TABLE _dto_batch AS SELECT id, core_id, dto_data FROM item WHERE dto_type = '.$db->quote($type).' AND rowid BETWEEN '.(int) $first.' AND '.(int) $last);
+                    $db->exec('INSERT INTO '.$table.' SELECT id AS "_itemId", core_id AS "_coreId", unnest(json_transform_strict('.$payload.', '.$db->quote($structure).')) FROM _dto_batch');
+                    $db->exec('DROP TABLE _dto_batch');
+                    $db->commit();
                 }
                 $counts['dto.'.$type] = (int) $db->query('SELECT count(*) FROM '.$table)->fetchColumn();
             }
@@ -228,28 +250,34 @@ final class DuckDbFolioExporter
             // with the folio code, so without a key the lookup scans the whole column. Added after the load, so that
             // the key is built once instead of checked for every batch.
             // The documents are stored as VARIANT: DuckDB splits them into typed sub-columns, so a reader that asks for one
-            // field reads that field, and the file is smaller. Converted last, because the steps above read them as JSON text.
+            // field reads that field, and the file is smaller. JSON is an opt-in fallback for large corpora whose
+            // native VARIANT checkpoint exceeds the memory cap. Both retain the complete document.
+            // Converted last, because the steps above read them as JSON text.
+            $db->exec('DETACH '.self::SOURCE);
+            DuckDbDocumentStorage::finish($db);
             foreach (self::DOCUMENT_COLUMNS as $column) {
                 if ((bool) $db->query("SELECT count(*) FROM information_schema.columns WHERE table_catalog = current_database() AND table_schema = 'main' AND table_name = 'item' AND column_name = ".$db->quote($column))->fetchColumn()) {
-                    $db->exec('ALTER TABLE item ALTER COLUMN '.self::identifier($column).' SET DATA TYPE VARIANT USING CAST(CAST('.self::identifier($column).' AS JSON) AS VARIANT)');
+                    $db->exec('ALTER TABLE item ALTER COLUMN '.self::identifier($column).' SET DATA TYPE '.$storage.' USING CAST(CAST('.self::identifier($column).' AS JSON) AS '.$storage.')');
                 }
             }
-            $db->exec('ALTER TABLE item ADD PRIMARY KEY (id)');
             if ((bool) $db->query("SELECT count(*) FROM information_schema.columns WHERE table_catalog = current_database() AND table_schema = 'main' AND table_name = 'page' AND column_name = 'row_id'")->fetchColumn()) {
                 $db->exec('CREATE INDEX page_row_id ON page (row_id)');
             }
-            $db->commit();
-            $db->exec('DETACH '.self::SOURCE);
+            DuckDbDocumentStorage::expose($db);
+            // Create the index after renaming: DuckDB indexes prevent table renames.
+            $db->exec('CREATE UNIQUE INDEX item_id ON _item_storage(id)');
             $db->exec('CHECKPOINT');
-            // A dfolio is read-only once published, so finish it like an archive: copy it into a new file. The copy drops
-            // the blocks that the updates above left unused, and it is the only point where the block size can follow the
-            // size of the data (DuckDB fixes it when a file is created).
+            // Compact small snapshots only. COPY FROM DATABASE on a large VARIANT
+            // corpus recreates a collection-sized pending checkpoint outside the memory cap.
             $built = $directory.'/snapshot.dfolio';
-            $packed = $directory.'/packed.dfolio';
-            $db->exec('ATTACH '.$db->quote($packed).' AS packed (BLOCK_SIZE '.self::blockSize((int) filesize($built)).')');
-            $db->exec('COPY FROM DATABASE '.self::identifier((string) $db->query('SELECT current_database()')->fetchColumn()).' TO packed');
-            $db->exec('CHECKPOINT packed');
-            $db->exec('DETACH packed');
+            $packed = $built;
+            if (filesize($built) < self::SMALL_DFOLIO_BYTES) {
+                $packed = $directory.'/packed.dfolio';
+                $db->exec('ATTACH '.$db->quote($packed).' AS packed (BLOCK_SIZE '.self::blockSize((int) filesize($built)).')');
+                $db->exec('COPY FROM DATABASE '.self::identifier((string) $db->query('SELECT current_database()')->fetchColumn()).' TO packed');
+                $db->exec('CHECKPOINT packed');
+                $db->exec('DETACH packed');
+            }
             $db = null;
             $source->commit();
             if (is_file($built.'.wal') || is_file($packed.'.wal')) {
