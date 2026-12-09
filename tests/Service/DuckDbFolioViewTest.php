@@ -106,7 +106,7 @@ final class DuckDbFolioViewTest extends TestCase
             $db->exec('DROP TABLE page');
             $db->exec('ALTER TABLE item RENAME TO _item_storage');
             $db->exec('CREATE VIEW item AS SELECT * FROM _item_storage');
-            $db->exec('CREATE UNIQUE INDEX item_id ON _item_storage(id)');
+            $db->exec('CREATE UNIQUE INDEX item_id ON _item_storage(id)'); // the exporter's name; the reader checks only that id is uniquely indexed
             $db->exec('CHECKPOINT');
             $db = null;
             $view = new DuckDbFolioView(new DuckDbFolioConnection(new LocalDuckDbFolioLocator(new DataPaths($root), ['test/example' => $path]), new DuckDbFolioReader(), true), new FolioDtoTypeResolver());
