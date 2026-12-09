@@ -84,6 +84,40 @@ final class DuckDbFolioViewTest extends TestCase
         }
     }
 
+    /** The current export (DuckDbDocumentStorage::expose): item is a view over _item_storage, keyed by the unique index item_id. */
+    public function testAnItemViewKeyedByTheStorageIndexIsRead(): void
+    {
+        if (!in_array('duckdb', \PDO::getAvailableDrivers(), true)) {
+            self::markTestSkipped('Native PDO DuckDB required.');
+        }
+        $root = sys_get_temp_dir().'/folio-duck-view-'.bin2hex(random_bytes(6));
+        $fs = new Filesystem();
+        $fs->mkdir($root);
+        try {
+            $path = $root.'/snapshot.dfolio';
+            $db = new \PDO('duckdb:'.$path);
+            $db->exec('CREATE TABLE item (id VARCHAR, core_id VARCHAR, local_id VARCHAR, label VARCHAR, dto_type VARCHAR, dto_data VARIANT, extras VARIANT, raw VARIANT)');
+            $db->prepare('INSERT INTO item VALUES (?, ?, ?, ?, ?, CAST(CAST(? AS JSON) AS VARIANT), NULL, NULL)')->execute([
+                'test/example:obj:42', 'test/example:obj', '42', 'Interview', 'interview', json_encode([ItemField::ID => '42', ItemField::TITLE => 'Interview']),
+            ]);
+            $db->exec('CREATE TABLE page (id VARCHAR, row_id VARCHAR, seq INTEGER, url VARCHAR, source_url VARCHAR, width INTEGER, height INTEGER, page_index INTEGER, type VARCHAR, media_id VARCHAR, text VARCHAR, htr VARCHAR, dense_summary VARCHAR, thumb_hash VARCHAR, color VARCHAR, source_checksum VARCHAR, layout VARCHAR, ledger VARCHAR, dialogue VARCHAR)');
+            $db->exec("INSERT INTO page VALUES ('test/example:obj:42#1','test/example:obj:42',1,'https://example.org/42.mp3',NULL,NULL,NULL,0,'audio',NULL,'A transcript.',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)");
+            \Survos\FolioBundle\Service\DuckDbFolioExporter::embedPages($db);
+            $db->exec('DROP TABLE page');
+            $db->exec('ALTER TABLE item RENAME TO _item_storage');
+            $db->exec('CREATE VIEW item AS SELECT * FROM _item_storage');
+            $db->exec('CREATE UNIQUE INDEX item_id ON _item_storage(id)');
+            $db->exec('CHECKPOINT');
+            $db = null;
+            $view = new DuckDbFolioView(new DuckDbFolioConnection(new LocalDuckDbFolioLocator(new DataPaths($root), ['test/example' => $path]), new DuckDbFolioReader(), true), new FolioDtoTypeResolver());
+            $data = $view->item('test/example', 'obj', '42');
+            self::assertSame('Interview', $data['row']->displayTitle());
+            self::assertSame('A transcript.', $data['row']->pages[0]->text);
+        } finally {
+            $fs->remove($root);
+        }
+    }
+
     public function testADfolioWithoutTheItemKeyIsRefused(): void
     {
         if (!in_array('duckdb', \PDO::getAvailableDrivers(), true)) {

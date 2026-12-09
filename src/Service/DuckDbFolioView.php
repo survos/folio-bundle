@@ -66,8 +66,11 @@ final readonly class DuckDbFolioView
     public function item(string $folioCode, string $coreCode, string $localId): array
     {
         $db = $this->connection->connect(['folioCode' => $folioCode]);
-        // Without the key this lookup scans the id column of the whole folio. Refuse the file instead of serving it slowly.
-        if (!(bool) $db->query("SELECT count(*) FROM duckdb_constraints() WHERE schema_name = 'main' AND table_name = 'item' AND constraint_type = 'PRIMARY KEY'")->fetchColumn()) {
+        // Without a key on the id this lookup scans the id column of the whole folio. Refuse the file instead of serving
+        // it slowly. Two exports are valid: an older one with a primary key on the item table, and the current one
+        // (DuckDbDocumentStorage::expose) where item is a view over _item_storage, which carries the unique index item_id.
+        if (!(bool) $db->query("SELECT (SELECT count(*) FROM duckdb_constraints() WHERE schema_name = 'main' AND table_name = 'item' AND constraint_type = 'PRIMARY KEY')
+            + (SELECT count(*) FROM duckdb_indexes() WHERE schema_name = 'main' AND table_name = '_item_storage' AND index_name = 'item_id' AND is_unique)")->fetchColumn()) {
             throw new \RuntimeException(sprintf('The dfolio of %s has no primary key on item. Export it again.', $folioCode));
         }
         $statement = $db->prepare('SELECT '.DuckDbFolioRowMapper::columns().' FROM item WHERE id = ?');
