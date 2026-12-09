@@ -16,11 +16,17 @@ use Survos\FolioBundle\Command\FolioMigrateCommand;
 use Survos\FolioBundle\DBAL\FolioConnectionWrapper;
 use Survos\FolioBundle\Dto\FolioBuildInput;
 use Survos\FolioBundle\Entity\Folio;
+use Survos\FolioBundle\Service\FolioArchivePreparer;
+use Survos\FolioBundle\Service\FolioDocsBuilder;
 use Survos\FolioBundle\Service\FolioDtoTypeResolver;
+use Survos\FolioBundle\Service\FolioFtsIndexer;
 use Survos\FolioBundle\Service\FolioIngestService;
+use Survos\FolioBundle\Service\FolioMigrator;
 use Survos\FolioBundle\Service\FolioSchemaManager;
+use Survos\FolioBundle\Service\FolioSchemaSnapshotter;
 use Survos\FolioBundle\Service\FolioService;
 use Survos\FolioBundle\Service\FolioSummaryService;
+use Survos\FolioBundle\Service\FolioViewBuilder;
 use Survos\JsonlBundle\Service\JsonlCountService;
 use Survos\JsonlBundle\Service\JsonlStateService;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
@@ -64,13 +70,13 @@ final class FolioMetadataBuildTest extends TestCase
         $state = new JsonlStateService();
         $resolver = new FolioDtoTypeResolver();
         $ingest = new FolioIngestService($this->folios, $resolver, new FolioSummaryService(), new JsonlCountService($state));
-        $views = new \Survos\FolioBundle\Service\FolioViewBuilder();
-        $preparer = new \Survos\FolioBundle\Service\FolioArchivePreparer(
-            new \Survos\FolioBundle\Service\FolioSchemaSnapshotter($resolver),
+        $views = new FolioViewBuilder();
+        $preparer = new FolioArchivePreparer(
+            new FolioSchemaSnapshotter($resolver),
             $views,
-            new \Survos\FolioBundle\Service\FolioDocsBuilder(),
+            new FolioDocsBuilder(),
         );
-        $archive = new \Survos\FolioBundle\Service\FolioArchiveService($this->folios, new \Survos\FolioBundle\Service\FolioFtsIndexer(), $preparer, $views);
+        $archive = new \Survos\FolioBundle\Service\FolioArchiveService($this->folios, new FolioFtsIndexer(), $preparer, $views);
         $builder = new \Survos\FolioBundle\Service\FolioBuilder($ingest, $this->folios, $archive, $preparer, $state);
         $input = new FolioBuildInput($code, ['doc' => $dir.'/doc.jsonl'], ['label' => 'Published fixture'], 'en');
         $result = $builder->build($input, archive: true);
@@ -119,9 +125,9 @@ final class FolioMetadataBuildTest extends TestCase
         $state = new JsonlStateService();
         $resolver = new FolioDtoTypeResolver();
         $ingest = new FolioIngestService($this->folios, $resolver, new FolioSummaryService(), new JsonlCountService($state));
-        $views = new \Survos\FolioBundle\Service\FolioViewBuilder();
-        $preparer = new \Survos\FolioBundle\Service\FolioArchivePreparer(new \Survos\FolioBundle\Service\FolioSchemaSnapshotter($resolver), $views, new \Survos\FolioBundle\Service\FolioDocsBuilder());
-        $archive = new \Survos\FolioBundle\Service\FolioArchiveService($this->folios, new \Survos\FolioBundle\Service\FolioFtsIndexer(), $preparer, $views);
+        $views = new FolioViewBuilder();
+        $preparer = new FolioArchivePreparer(new FolioSchemaSnapshotter($resolver), $views, new FolioDocsBuilder());
+        $archive = new \Survos\FolioBundle\Service\FolioArchiveService($this->folios, new FolioFtsIndexer(), $preparer, $views);
         $builder = new \Survos\FolioBundle\Service\FolioBuilder($ingest, $this->folios, $archive, $preparer, $state);
         $sources = ['obj' => $dir.'/obj.jsonl', 'tour' => $dir.'/tour.jsonl', 'per' => $dir.'/per.jsonl'];
         $builder->build(new FolioBuildInput($code, $sources, ['label' => 'Tours'], 'en', files: ['linkType' => $dir.'/linkType.jsonl', 'link' => $dir.'/link.jsonl']));
@@ -249,14 +255,42 @@ final class FolioMetadataBuildTest extends TestCase
 
     public function testMigrateCommandConvertsOnlyRequestedFile(): void
     {
-        (new Filesystem())->mkdir($this->root);
-        $file = $this->root.'/legacy.folio';
-        $pdo = new \PDO('sqlite:'.$file);
-        $pdo->exec("CREATE TABLE folio(code TEXT, label TEXT, row_count INTEGER); INSERT INTO folio VALUES('test/paper','Legacy title',200); CREATE TABLE item(id TEXT); INSERT INTO item VALUES('untouched')");
-        $command = new CommandTester(new FolioMigrateCommand());
+        // migrate re-derives the schema, views and facets, so start from a real built folio and take its
+        // metadata back to the legacy format: no property store, label on the folio row.
+        $file = $this->buildFolio('test/legacy');
+        $pdo = new \PDO('sqlite:'.$file, options: [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+        $pdo->exec('DROP TABLE folio_property');
+        $pdo->exec('ALTER TABLE folio ADD COLUMN label TEXT');
+        $pdo->exec("UPDATE folio SET label = 'Legacy title'");
+        $before = $pdo->query('SELECT * FROM item')->fetchAll(\PDO::FETCH_ASSOC);
+        $command = new CommandTester(new FolioMigrateCommand(new FolioMigrator(new FolioArchivePreparer(new FolioSchemaSnapshotter(new FolioDtoTypeResolver()), new FolioViewBuilder(), new FolioDocsBuilder()), new FolioFtsIndexer())));
         self::assertSame(0, $command->execute(['--file' => $file]));
         self::assertSame('Legacy title', (new PropertyStore($pdo))->values()['label']);
-        self::assertSame('untouched', $pdo->query('SELECT id FROM item')->fetchColumn());
+        self::assertSame($before, $pdo->query('SELECT * FROM item')->fetchAll(\PDO::FETCH_ASSOC));
         self::assertSame('ok', $pdo->query('PRAGMA integrity_check')->fetchColumn());
+    }
+
+    /** A real, archived one-row folio; returns its file. */
+    private function buildFolio(string $code): string
+    {
+        $dir = $this->paths->stageDir($code, 'normalized');
+        (new Filesystem())->mkdir($dir);
+        file_put_contents($dir.'/doc.jsonl', json_encode([
+            \Survos\DataContracts\Vocabulary\ItemField::ID => '1',
+            \Survos\DataContracts\Vocabulary\ItemField::TITLE => 'An issue',
+            \Survos\DataContracts\Vocabulary\ItemField::CONTENT_TYPE => \Survos\DataContracts\Metadata\ContentType::NEWSPAPER,
+        ], JSON_THROW_ON_ERROR)."\n");
+        $state = new JsonlStateService();
+        $resolver = new FolioDtoTypeResolver();
+        $views = new FolioViewBuilder();
+        $preparer = new FolioArchivePreparer(new FolioSchemaSnapshotter($resolver), $views, new FolioDocsBuilder());
+        $archive = new \Survos\FolioBundle\Service\FolioArchiveService($this->folios, new FolioFtsIndexer(), $preparer, $views);
+        $ingest = new FolioIngestService($this->folios, $resolver, new FolioSummaryService(), new JsonlCountService($state));
+        $builder = new \Survos\FolioBundle\Service\FolioBuilder($ingest, $this->folios, $archive, $preparer, $state);
+        $builder->build(new FolioBuildInput($code, ['doc' => $dir.'/doc.jsonl'], ['label' => 'Built label'], 'en'));
+        $state->closeAll();
+        $this->folios->closeActive();
+
+        return $this->folios->path($code);
     }
 }
