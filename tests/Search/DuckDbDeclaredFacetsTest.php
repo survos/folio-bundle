@@ -46,4 +46,15 @@ final class DuckDbDeclaredFacetsTest extends TestCase
         self::assertSame(1, $result->getTotalResults());
         self::assertSame('b', $result->getHits()[0]->getData()['id']);
     }
+
+    public function testPlumbingGroupsFollowContentAndBareNamesReadAsWords(): void
+    {
+        $facets = [['name' => 'stage', 'group' => 'Admin'], ['name' => 'tags', 'group' => 'Subjects & Genre'],
+            ['name' => 'rights', 'group' => 'Rights & Attribution'], ['name' => 'type', 'group' => null], ['name' => 'places', 'group' => 'Names']];
+        self::assertSame(['tags', 'type', 'places', 'stage', 'rights'], array_column(FolioDuckDbSearch::visitorOrder($facets), 'name'));
+        self::assertSame('Subjects geographic', FolioDuckDbSearch::readableLabel('subjectsGeographic', 'SubjectsGeographic'));
+        self::assertSame('Rights uri', FolioDuckDbSearch::readableLabel('rightsUri', null));
+        self::assertSame('Tags', FolioDuckDbSearch::readableLabel('tags', 'Tags'));
+        self::assertSame('Place subjects', FolioDuckDbSearch::readableLabel('subjectsGeographic', 'Place subjects'));
+    }
 }

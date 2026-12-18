@@ -43,19 +43,7 @@
         </aside>
     </div>
     <h2>Catalog details</h2>
-    {% if facets is not empty %}
-        <dl class="row my-3">
-            {% for facet in facets %}
-                <dt class="col-sm-3">{{ facet.label }}</dt>
-                <dd class="col-sm-9 d-flex flex-wrap gap-2">
-                    {% for value in facet.values %}
-                        {% set filter = facet.numeric ? {(facet.name ~ 'Min'): value, (facet.name ~ 'Max'): value} : {(facet.name): value} %}
-                        <a class="badge bg-blue-lt" href="{{ path('survos_folio_duckdb_search', {folioCode: folio.code, language: app.request.query.get('language')}|merge(filter)) }}">{{ value }}</a>
-                    {% endfor %}
-                </dd>
-            {% endfor %}
-        </dl>
-    {% endif %}
+    {{ include('@SurvosFolioBundle/folio/_facet_links.html.twig') }}
     {% if dto.provenance|default(null) %}<p><strong>Provenance:</strong> {{ dto.provenance }}</p>{% endif %}
     {% if dto.citation|default(null) %}<p><strong>Citation:</strong> {{ dto.citation }}</p>{% endif %}
 </div>

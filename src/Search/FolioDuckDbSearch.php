@@ -49,12 +49,12 @@ final class FolioDuckDbSearch extends AbstractSearch implements HitTemplateSearc
             $source = self::source($db, !isset($vectors['vectorColumn']) && !($options['itemSource'] ?? false));
             $table = $source['table'];
             $typed = $source['typed'];
-            foreach ($source['facets'] as $field) {
+            foreach (self::visitorOrder($source['facets']) as $field) {
                 $name = $field['name'];
                 if (isset($facetColumns[$name])) {
                     continue;
                 }
-                $this->addFacet($name, $field['label'], $field['numeric'] ? RangeSlider::class : RefinementList::class);
+                $this->addFacet($name, $field['label'], $field['numeric'] ? RangeSlider::class : RefinementList::class, group: $field['group']);
                 $facetColumns[$name] = $field['expression'];
                 if ($field['numeric']) {
                     $rangeFacets[] = $name;
@@ -103,7 +103,7 @@ final class FolioDuckDbSearch extends AbstractSearch implements HitTemplateSearc
      * The table to search and its declared facets. A folio written by DuckDbFolioExporter has one typed table per
      * DTO type; their union is the source. Any other DuckDB folio is searched through the item.dto_data VARIANT.
      *
-     * @return array{table:string,typed:bool,facets:list<array{name:string,label:string,numeric:bool,list:bool,expression:string}>}
+     * @return array{table:string,typed:bool,facets:list<array{name:string,label:string,group:?string,numeric:bool,list:bool,expression:string}>}
      */
     public static function source(\PDO $db, bool $typed = true): array
     {
@@ -137,8 +137,36 @@ final class FolioDuckDbSearch extends AbstractSearch implements HitTemplateSearc
         return ['table' => $table ?? 'item', 'typed' => null !== $table, 'facets' => $facets];
     }
 
+    /** Groups that describe the record's handling rather than its subject: shown after the others. */
+    public const PLUMBING_GROUPS = ['Admin', 'Rights & Attribution', 'Text'];
+
+    /**
+     * Content facets first, then the plumbing groups. The sidebar draws groups in the order their first facet
+     * arrives, so this order is the sidebar's; within each part the declared position is kept.
+     *
+     * @param list<array{group:?string}> $facets
+     *
+     * @return list<array{group:?string}>
+     */
+    public static function visitorOrder(array $facets): array
+    {
+        $isPlumbing = static fn (array $field): bool => \in_array($field['group'] ?? null, self::PLUMBING_GROUPS, true);
+
+        return [...array_filter($facets, static fn (array $f): bool => !$isPlumbing($f)), ...array_filter($facets, $isPlumbing)];
+    }
+
+    /** A label the schema left as the bare property name (subjectsGeographic) reads as words (Subjects geographic). */
+    public static function readableLabel(string $name, ?string $label): string
+    {
+        if (null !== $label && '' !== $label && $label !== ucfirst($name)) {
+            return $label;
+        }
+
+        return ucfirst(strtolower(preg_replace('/(?<=[a-z])(?=[A-Z])/', ' ', $name)));
+    }
+
     /** Facets as expressions over item.dto_data, for a reader that queries the item table itself.
-     * @return list<array{name:string,label:string,numeric:bool,list:bool,expression:string}>
+     * @return list<array{name:string,label:string,group:?string,numeric:bool,list:bool,expression:string}>
      */
     public static function declaredFacets(\PDO $db): array
     {
@@ -146,7 +174,7 @@ final class FolioDuckDbSearch extends AbstractSearch implements HitTemplateSearc
     }
 
     /** Read portable facet declarations, without making every reader know individual datasets.
-     * @return list<array{name:string,label:string,numeric:bool,list:bool}>
+     * @return list<array{name:string,label:string,group:?string,numeric:bool,list:bool}>
      */
     public static function declaredFields(\PDO $db): array
     {
@@ -154,14 +182,16 @@ final class FolioDuckDbSearch extends AbstractSearch implements HitTemplateSearc
             return []; // Older snapshots and minimal readers still support the Type facet.
         }
         $fields = $seen = [];
-        foreach ($db->query('SELECT name, label, type FROM schema_property WHERE visible = 1 AND (facet = 1 OR filterable = 1) ORDER BY position, name')->fetchAll(\PDO::FETCH_ASSOC) as $field) {
+        // Older snapshots have no group column; their facets stay ungrouped.
+        $group = (bool) $db->query("SELECT count(*) FROM information_schema.columns WHERE table_name = 'schema_property' AND column_name = 'group'")->fetchColumn() ? '"group"' : 'NULL AS "group"';
+        foreach ($db->query('SELECT name, label, type, '.$group.' FROM schema_property WHERE visible = 1 AND (facet = 1 OR filterable = 1) ORDER BY position, name')->fetchAll(\PDO::FETCH_ASSOC) as $field) {
             $name = $field['name'];
             // Schema is imported data: never interpolate an arbitrary JSON path or SQL expression.
             if (!preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $name) || isset($seen[$name])) {
                 continue;
             }
             $seen[$name] = true;
-            $fields[] = ['name' => $name, 'label' => $field['label'] ?: ucfirst(preg_replace('/(?<!^)[A-Z]/', ' $0', $name)),
+            $fields[] = ['name' => $name, 'label' => self::readableLabel($name, $field['label']), 'group' => $field['group'] ?: null,
                 'numeric' => (bool) preg_match('/\b(int|integer|float|double|number|numeric)\b/i', $field['type']),
                 'list' => str_contains($field['type'], 'array') || str_contains($field['type'], '[]')];
         }

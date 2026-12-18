@@ -1,0 +1,15 @@
+{# A record's facet values, each a link to its folio's search filtered on that value.
+   Needs: folio (code), facets (from DuckDbFolioView::item(), optionally narrowed by the caller). #}
+{% if facets is not empty %}
+    <dl class="row my-3">
+        {% for facet in facets %}
+            <dt class="col-sm-3">{{ facet.label }}</dt>
+            <dd class="col-sm-9 d-flex flex-wrap gap-2">
+                {% for value in facet.values %}
+                    {% set filter = facet.numeric ? {(facet.name ~ 'Min'): value, (facet.name ~ 'Max'): value} : {(facet.name): value} %}
+                    <a class="badge bg-blue-lt" href="{{ path('survos_folio_duckdb_search', {folioCode: folio.code, language: app.request.query.get('language')}|merge(filter)) }}">{{ value }}</a>
+                {% endfor %}
+            </dd>
+        {% endfor %}
+    </dl>
+{% endif %}
