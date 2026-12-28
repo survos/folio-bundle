@@ -509,7 +509,12 @@
                                         .replace(/&lt;\?&gt;/g, '<sup class="text-danger" title="uncertain reading">?</sup>')
                                         .replace(/\n/g, '<br>');
                                 }
+                                {{ include('@SurvosFolioBundle/folio/row/_ocr_page_layout.js.twig')|raw }}
+                                var showPosition = true, current = null;
                                 function renderPage(i, total, sourceIndex = i) {
+                                    current = [i, total, sourceIndex];
+                                    var toggle = document.getElementById('doc-ocr-position');
+                                    if (toggle) toggle.hidden = true;
                                     var ocrEl = document.getElementById('doc-ocr-text');
                                     if (!ocrEl) return;
                                     var htr = pageHtr()[i], layout = pageLayouts()[i], badge = document.getElementById('doc-ocr-badge');
@@ -517,7 +522,12 @@
                                         ocrEl.innerHTML = '<div style="line-height:1.7;">' + renderHtr(htr) + '</div>';
                                         if (badge) { badge.textContent = 'Handwriting'; badge.className = 'badge bg-green-lt'; }
                                     } else if (layout && layout.length) {
-                                        ocrEl.innerHTML = renderLayout(layout) || '<span class="text-muted">(no text on this page)</span>';
+                                        var positioned = folioPageLayout(layout, esc);
+                                        if (toggle && positioned) {
+                                            toggle.hidden = false;
+                                            toggle.textContent = showPosition ? 'Show as lines' : 'Show in position';
+                                        }
+                                        ocrEl.innerHTML = (showPosition && positioned) || renderLayout(layout) || '<span class="text-muted">(no text on this page)</span>';
                                         if (badge) { badge.textContent = 'Layout'; badge.className = 'badge bg-purple-lt'; }
                                     } else {
                                         ocrEl.textContent = (pageTexts()[i] || '').trim() || '(no extracted text for this page)';
@@ -526,6 +536,11 @@
                                     var ocrPage = document.getElementById('doc-ocr-page');
                                     if (ocrPage && total) ocrPage.textContent = 'page ' + (sourceIndex + 1) + ' of ' + total;
                                 }
+                                document.addEventListener('click', function (e) {
+                                    if (!current || !e.target.closest || !e.target.closest('#doc-ocr-position')) return;
+                                    showPosition = !showPosition;
+                                    renderPage.apply(null, current);
+                                });
                                 // Render page 1 once the panel exists (this script runs before it in the DOM).
                                 document.addEventListener('DOMContentLoaded', function () {
                                     renderPage(0, Math.max(pageTexts().length, pageLayouts().length, pageHtr().length));
@@ -614,6 +629,7 @@
                                 <h2 class="card-title mb-0">Extracted text</h2>
                                 {# Badge: Handwriting (htr_annotate) > Layout (Mistral blocks) > OCR (flat). JS keeps it per-page. #}
                                 <span id="doc-ocr-badge" class="badge {{ hasHtr ? 'bg-green-lt' : (hasLayout ? 'bg-purple-lt' : 'bg-blue-lt') }}">{{ hasHtr ? 'Handwriting' : (hasLayout ? 'Layout' : 'OCR') }}</span>
+                                <button type="button" id="doc-ocr-position" class="btn btn-sm btn-ghost-secondary" hidden>Show as lines</button>
                                 <span class="ms-auto d-inline-flex align-items-center gap-1">
                                     {% if pages|length > 1 %}
                                         <button type="button"

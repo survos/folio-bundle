@@ -1,0 +1,44 @@
+// A page drawn from OCR lines: every line at its place on the scan, at an estimated type size.
+// Needs line blocks carrying image size plus the line's own length, thickness and angle; returns ''
+// for anything else (e.g. Mistral's paragraph blocks), and the caller falls back to flowing text.
+function folioPageLayout(blocks, esc) {
+    var ADVANCE = 0.6;   // width of a fixed-pitch character, in ems (Courier)
+    var GLYPHS = 0.71;   // type size as a share of OCR line thickness, measured on typed pages
+    var lines = (blocks || []).filter(function (b) { return b && b.type === 'line' && b.image && b.length && (b.text || '').trim(); });
+    if (!lines.length || lines.length !== blocks.length) return '';
+    function median(a) { a = a.slice().sort(function (x, y) { return x - y; }); return a.length ? a[Math.floor(a.length / 2)] : 0; }
+    function vertical(b) { return b.text.length > 1 && b.thickness > 1.5 * b.length; }
+    function pitch(b) { return b.length / b.text.length; }
+
+    // One pitch shared by most long lines means a typed page. Its size then comes from the pitch, which
+    // varies about 1% between lines; thickness varies about 6% and swells on handwriting.
+    var longLines = lines.filter(function (b) { return b.text.length >= 15; });
+    var body = median(longLines.map(pitch));
+    var typed = longLines.length >= 3
+        && longLines.filter(function (b) { return Math.abs(pitch(b) / body - 1) < 0.06; }).length >= longLines.length * 0.6;
+    var bodySize = typed ? body / ADVANCE : median(lines.map(function (b) { return (vertical(b) ? b.length : b.thickness) * GLYPHS; }));
+    var W = lines[0].image.width, H = lines[0].image.height;
+
+    var out = lines.map(function (b) {
+        var down = vertical(b); // Japanese columns run top to bottom, so the box's height is the line's length
+        var size = (down ? b.length : b.thickness) * GLYPHS;
+        // Short lines give a poor pitch, so a line of roughly body height takes the body size.
+        if (typed && !down && (Math.abs(pitch(b) / body - 1) < 0.12 || (b.text.length < 15 && Math.abs(size / bodySize - 1) < 0.45))) size = bodySize;
+        var cx = b.bbox.x + b.bbox.width / 2, cy = b.bbox.y + b.bbox.height / 2;
+        // Spacing out the letters, not stretching them, keeps headings like "C I T I Z E N S" true to the scan.
+        // OCR pads the box around a few characters, so those are centred at their natural width instead.
+        var fit = down || b.text.length > 3;
+        var at = down ? 'x="' + cx.toFixed(0) + '" y="' + (cy - b.thickness / 2).toFixed(0) + '" writing-mode="vertical-rl"'
+            : 'x="' + (fit ? cx - b.length / 2 : cx).toFixed(0) + '" y="' + (cy + size * 0.3).toFixed(0) + '"' + (fit ? '' : ' text-anchor="middle"');
+        var score = b.score == null ? null : Math.round(b.score * 100);
+        return '<text ' + at + ' font-size="' + size.toFixed(0) + '"'
+            + (fit ? ' textLength="' + (down ? b.thickness : b.length) + '"' : '')
+            + (!down && Math.abs(b.angle) >= 0.1 ? ' transform="rotate(' + b.angle + ' ' + cx.toFixed(0) + ' ' + cy.toFixed(0) + ')"' : '')
+            + (score !== null && score < 85 ? ' fill="#b45309"' : '') + '>'
+            + '<title>' + (score === null ? '' : 'confidence ' + score + '%, ') + 'type size ' + (size / bodySize).toFixed(2) + '× body</title>'
+            + esc(b.text) + '</text>';
+    }).join('');
+    return '<svg class="folio-page-layout" viewBox="0 0 ' + W + ' ' + H + '" role="document" aria-label="Page text in position"'
+        + ' style="display:block;width:100%;background:#fff;border:1px solid #dee2e6;white-space:pre;"'
+        + ' font-family="' + (typed ? "'Courier New',Courier,monospace" : 'Georgia,serif') + '" fill="#1f2937">' + out + '</svg>';
+}

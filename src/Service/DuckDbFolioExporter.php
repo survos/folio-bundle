@@ -388,14 +388,17 @@ final class DuckDbFolioExporter
         $source = in_array('source_url', $fields, true) ? ' OR v = pg.source_url' : '';
         $repeats = static fn (string $value): string => 'len(list_filter(pages, lambda pg: '.str_replace('v', $value,
             "v = pg.url$source OR (starts_with(pg.url, 's3://') AND ends_with(v, substr(pg.url, 5)))").')) > 0';
-        $patch = $any = [];
-        foreach (self::PAGE_COPY_FIELDS as $field) {
-            $value = 'json_extract_string(dto_data, '.$db->quote('$.'.$field).')';
-            $any[] = $repeats($value);
+        // Read each short value once per row: a lambda that reads dto_data itself copies the whole document for every
+        // page, which runs out of memory on a many-page record carrying its full OCR text.
+        $values = $patch = $any = [];
+        foreach (self::PAGE_COPY_FIELDS as $i => $field) {
+            $values[] = 'json_extract_string(dto_data, '.$db->quote('$.'.$field).') AS f'.$i;
+            $any[] = $repeats('copy.f'.$i);
             // A JSON null in a merge patch removes the key.
-            $patch[] = $db->quote($field).', CASE WHEN '.$repeats($value).' THEN NULL ELSE json_extract(dto_data, '.$db->quote('$.'.$field).') END';
+            $patch[] = $db->quote($field).', CASE WHEN '.$repeats('copy.f'.$i).' THEN NULL ELSE json_extract(dto_data, '.$db->quote('$.'.$field).') END';
         }
-        $db->exec('UPDATE item SET dto_data = CAST(json_merge_patch(CAST(dto_data AS JSON), json_object('.implode(', ', $patch).')) AS VARCHAR) WHERE pages IS NOT NULL AND ('.implode(' OR ', $any).')');
+        $db->exec('UPDATE item SET dto_data = CAST(json_merge_patch(CAST(dto_data AS JSON), json_object('.implode(', ', $patch).')) AS VARCHAR) '
+            .'FROM (SELECT id AS copy_id, '.implode(', ', $values).' FROM item) copy WHERE item.id = copy.copy_id AND pages IS NOT NULL AND ('.implode(' OR ', $any).')');
     }
 
     /** User tables, excluding SQLite internals and FTS virtual tables/shadow storage. */
