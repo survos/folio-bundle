@@ -43,4 +43,17 @@ final class DisplayImageSource
 
         return $display;
     }
+
+    /**
+     * The same rule as a DuckDB expression over an item row of a dfolio: its first page, or the declared rendition.
+     * Without PHP's classifier it accepts any http(s) displayImageUrl. $alias is the item table's alias, if it has one.
+     */
+    public static function duckDbExpression(string $alias = ''): string
+    {
+        $prefix = '' === $alias ? '' : $alias.'.';
+        $page = $prefix.'pages[1].url';
+        $display = 'CAST('.$prefix.'dto_data."'.ItemField::DISPLAY_IMAGE_URL.'" AS VARCHAR)';
+
+        return "CASE WHEN $page <> '' AND NOT starts_with($page, 's3://') AND regexp_matches($display, '^https?://') THEN $display ELSE $page END";
+    }
 }

@@ -104,6 +104,15 @@ final readonly class DuckDbFolioView
             $facets[] = $field;
         }
 
+        $pages = array_map(static fn (array $page): array => ['url' => $page['url'], 'sourceUrl' => $page['source_url'],
+            'width' => $page['width'], 'height' => $page['height'],
+            'text' => $page['text'], 'layout' => null === $page['layout'] ? null : self::normalizedData($page['layout']),
+            'htr' => $page['htr']], $pageRows);
+        // displayImageUrl describes the item, so it stands in for the first page only.
+        if (isset($pages[0])) {
+            $pages[0]['displayUrl'] = $row->getDisplaySource();
+        }
+
         return [
             'facets' => $facets,
             'folio' => $folio, 'core' => $core, 'row' => $row, 'dto' => $dto, 'dtoClass' => $dtoClass,
@@ -114,10 +123,7 @@ final readonly class DuckDbFolioView
             'claims' => [], 'aiTaskRuns' => [], 'terms' => [], 'termFields' => [],
             'links' => [], 'extras' => $row->extras, 'adjacent' => null,
             'hasUxMap' => class_exists(\Symfony\UX\Map\Map::class),
-            'pages' => array_map(static fn (array $page): array => ['url' => $page['url'], 'sourceUrl' => $page['source_url'],
-                'width' => $page['width'], 'height' => $page['height'],
-                'text' => $page['text'], 'layout' => null === $page['layout'] ? null : self::normalizedData($page['layout']),
-                'htr' => $page['htr']], $pageRows),
+            'pages' => $pages,
         ];
     }
 }

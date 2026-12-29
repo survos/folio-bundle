@@ -38,7 +38,7 @@ final class DuckDbFolioViewTest extends TestCase
             $db->exec("CREATE TABLE item (id VARCHAR PRIMARY KEY, core_id VARCHAR, local_id VARCHAR, label VARCHAR, dto_type VARCHAR, dto_data $storageType, extras $storageType, raw $storageType)");
             $db->prepare('INSERT INTO item VALUES (?, ?, ?, ?, ?, CAST(CAST(? AS JSON) AS VARIANT), CAST(CAST(? AS JSON) AS VARIANT), CAST(CAST(? AS JSON) AS VARIANT))')->execute([
                 'test/example:obj:42', 'test/example:obj', '42', 'Landscape', 'painting',
-                json_encode([ItemField::ID => '42', 'emptyObject' => (object) [], 'emptyList' => [], ItemField::TITLE => 'Landscape', ItemField::URL => 'https://example.org/42']), null, null,
+                json_encode([ItemField::ID => '42', 'emptyObject' => (object) [], 'emptyList' => [], ItemField::TITLE => 'Landscape', ItemField::URL => 'https://example.org/42', ItemField::DISPLAY_IMAGE_URL => 'https://example.org/800.jpg']), null, null,
             ]);
             $db->exec('CREATE TABLE page (id VARCHAR, row_id VARCHAR, seq INTEGER, url VARCHAR, source_url VARCHAR, width INTEGER, height INTEGER, page_index INTEGER, type VARCHAR, media_id VARCHAR, text VARCHAR, htr VARCHAR, dense_summary VARCHAR, thumb_hash VARCHAR, color VARCHAR, source_checksum VARCHAR, layout VARCHAR, ledger VARCHAR, dialogue VARCHAR)');
             $db->exec("INSERT INTO page VALUES ('test/example:obj:42#1','test/example:obj:42',1,'https://example.org/image.jpg',NULL,900,600,0,'photo',NULL,'FIRST SIDE',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)");
@@ -59,6 +59,9 @@ final class DuckDbFolioViewTest extends TestCase
             self::assertStringContainsString('"emptyObject":{}', $data['dtoJson']);
             self::assertStringContainsString('"emptyList":[]', $data['dtoJson']);
             self::assertSame(900, $data['pages'][0]['width']);
+            self::assertSame('https://example.org/image.jpg', $data['pages'][0]['url']);
+            self::assertSame('https://example.org/800.jpg', $data['pages'][0]['displayUrl']);
+            self::assertArrayNotHasKey('displayUrl', $data['pages'][1], 'the rendition is of the item, not of every page');
             self::assertCount(2, $data['row']->pages);
             self::assertSame('FIRST SIDE', $data['row']->pages[0]->text);
             self::assertSame($layout, $data['row']->pages[1]->layout);

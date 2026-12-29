@@ -14,7 +14,8 @@
     {% for page in pages %}
         {% set image = page.url ?: page.sourceUrl %}
         {% if image %}
-            {% set viewerImages = viewerImages|merge([image|folio_image('thumb')]) %}
+            {# The original stays the zoom image; if it cannot be loaded, the viewer keeps this one. #}
+            {% set viewerImages = viewerImages|merge([(page.displayUrl|default(null) ?: image)|folio_image('thumb')]) %}
             {% set viewerHires = viewerHires|merge([image|folio_image('archive')]) %}
         {% endif %}
     {% endfor %}

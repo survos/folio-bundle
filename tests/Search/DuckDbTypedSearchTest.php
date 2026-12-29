@@ -39,7 +39,7 @@ final class DuckDbTypedSearchTest extends TestCase
             $stored = [];
             foreach ([['a', 'painting', 'Landscape A', 1900, ['France', 'France'], 'CC0'], ['b', 'painting', 'Landscape B', 1950, ['France', 'Japan'], null],
                 ['c', 'print', 'Landscape C', 1960, ['Japan'], null], ['d', 'print', 'Portrait', 1970, null, null]] as [$id, $type, $title, $year, $cul, $rights]) {
-                $stored[$id] = '{"year": '.$year.',  "title": "'.$title.'"}';
+                $stored[$id] = '{"year": '.$year.',  "title": "'.$title.'", "displayImageUrl": "https://example.org/800/'.$id.'.jpg"}';
                 $item->execute(['mus/test:obj:'.$id, $id, 'mus/test:obj', $type, $stored[$id]]);
                 if ('painting' === $type) {
                     $db->prepare('INSERT INTO dto.painting VALUES (?, ?, ?, ?, CAST(? AS VARCHAR[]), ?, ?)')->execute(['mus/test:obj:'.$id, 'mus/test:obj', $title, $year, json_encode($cul), $rights, 'https://example.org/'.$id.'.jpg']);
@@ -49,7 +49,7 @@ final class DuckDbTypedSearchTest extends TestCase
             }
             // The hit's thumbnail is the item's first page, not a field of the DTO.
             $db->exec('CREATE TABLE page (id VARCHAR, row_id VARCHAR, seq INTEGER, url VARCHAR, source_url VARCHAR)');
-            $db->exec("INSERT INTO page VALUES ('mus/test:obj:a#2', 'mus/test:obj:a', 2, 's3://bucket/a-back.jpg', NULL), ('mus/test:obj:a#1', 'mus/test:obj:a', 1, 's3://bucket/a-front.jpg', NULL)");
+            $db->exec("INSERT INTO page VALUES ('mus/test:obj:a#2', 'mus/test:obj:a', 2, 's3://bucket/a-back.jpg', NULL), ('mus/test:obj:a#1', 'mus/test:obj:a', 1, 's3://bucket/a-front.jpg', NULL), ('mus/test:obj:c#1', 'mus/test:obj:c', 1, 'https://example.org/full/c.jpg', NULL)");
             \Survos\FolioBundle\Service\DuckDbFolioExporter::embedPages($db);
             $item = null;
             $db->exec('CHECKPOINT');
@@ -78,6 +78,7 @@ final class DuckDbTypedSearchTest extends TestCase
             self::assertEquals(json_decode($stored['a'], true), json_decode($hit['dtoData'], true), 'The hit carries the stored document');
             self::assertSame('Landscape A', $hit[ItemField::TITLE]);
             self::assertSame('s3://bucket/a-front.jpg', $hit[ItemField::THUMBNAIL_URL]);
+            self::assertSame('https://example.org/800/c.jpg', $result->getHits()[2]->getData()[ItemField::THUMBNAIL_URL], 'A declared rendition stands in for a page that is not our mirror');
             self::assertNull($result->getHits()[1]->getData()[ItemField::THUMBNAIL_URL], 'An item without pages has no thumbnail');
             self::assertSame('painting', $hit[ItemField::CONTENT_TYPE]);
             self::assertSame(['France' => 2, 'Japan' => 2], $result->getFacetDistributions()['cul']->getValues());

@@ -22,6 +22,9 @@ final class FolioSearchProjector
     /**
      * Bump whenever what a row projects to changes. The build stamp only covers the folio file, so
      * without this a folio indexed by older code verifies `ok` forever; with it, it is `outdated`.
+     *
+     * Not bumped for displayImageUrl thumbnails: that would mark every indexed folio outdated for a field few rows
+     * declare. A folio gets them when it is next built and indexed.
      */
     public const int DOCUMENT_VERSION = 4; // 4: deterministic page and link ordering across SQLite and DuckDB
     public const string FAMILY_ITEM = 'item';
@@ -138,9 +141,10 @@ final class FolioSearchProjector
                 'mediaKinds' => $mediaKinds,
                 // One facetable licence from the row's free-text rights; the raw text stays in attrs.
                 'license' => RightsClassifier::classify($data['license'] ?? null, $data['rightsUri'] ?? null, $data['rights'] ?? null),
-                // The first page's URL (often our s3:// mirror): what a hit card shows. Readers decide
-                // whether it is renderable; dto image fields are provenance and stay in SQLite.
-                'thumbnailUrl' => null === $page ? null : self::str($page[3]),
+                // The first page's URL (often our s3:// mirror), or the rendition its provider declared for
+                // display: what a hit card shows. Readers decide whether it is renderable; the other dto
+                // image fields are provenance and stay in SQLite.
+                'thumbnailUrl' => null === $page ? null : DisplayImageSource::pick(self::str($page[3]), $data),
                 'links' => $linkIds,
                 'attrs' => $attrs,
             ];

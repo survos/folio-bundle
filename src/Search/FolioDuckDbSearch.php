@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Survos\FolioBundle\Search;
 
 use Survos\DataContracts\Vocabulary\ItemField;
+use Survos\FolioBundle\Service\DisplayImageSource;
 use Survos\FolioBundle\Service\DuckDbFolioConnection;
 use Survos\SearchBundle\Attribute\AsSearch;
 use Survos\SearchBundle\Search\AbstractSearch;
@@ -73,9 +74,10 @@ final class FolioDuckDbSearch extends AbstractSearch implements HitTemplateSearc
         $sourceUrl = 'COALESCE(NULLIF('.$field('sourceUrl').", ''), ".$field(ItemField::URL).')';
         // Parsing dto_data for every candidate reads the whole column. With a typed source the ranked query
         // reads typed columns only, and the adapter reads the stored document for the hits of the page.
-        // A hit's thumbnail is the item's first page. The DTO's own image fields are copies of it at best.
-        $thumbnail = ($pages ? 'pages[1].url' : 'NULL::VARCHAR').' AS "'.ItemField::THUMBNAIL_URL.'"';
-        $payload = ['local_id AS "localId"', 'CAST(CAST(dto_data AS JSON) AS VARCHAR) AS "dtoData"', $thumbnail];
+        // A hit's thumbnail is the item's first page, or the rendition its provider declared for display
+        // (DisplayImageSource). The DTO's other image fields are copies of the page at best.
+        $thumbnail = static fn (string $alias = ''): string => ($pages ? DisplayImageSource::duckDbExpression($alias) : 'NULL::VARCHAR').' AS "'.ItemField::THUMBNAIL_URL.'"';
+        $payload = ['local_id AS "localId"', 'CAST(CAST(dto_data AS JSON) AS VARCHAR) AS "dtoData"', $thumbnail()];
         // A route's core/type scope must survive clearing facets, paging and live updates.
         $scope = $params = [];
         if (isset($options['coreCode'])) {
@@ -88,7 +90,7 @@ final class FolioDuckDbSearch extends AbstractSearch implements HitTemplateSearc
         }
         $this->setAdapterParameters([
             'table' => $table, 'idColumn' => 'd.id',
-            'selectColumns' => ['d.id', ...($typed ? [] : ['d.'.$payload[0], 'CAST(CAST(d.dto_data AS JSON) AS VARCHAR) AS "dtoData"', ($pages ? 'd.' : '').$thumbnail]), "split_part(d.core_id, ':', 2) AS \"coreCode\"", "'".$key."' AS \"datasetCode\"", $sourceUrl.' AS "'.ItemField::URL.'"', $title.' AS "'.ItemField::TITLE.'"', $description.' AS "'.ItemField::DESCRIPTION.'"', 'd.dto_type AS "'.ItemField::CONTENT_TYPE.'"'],
+            'selectColumns' => ['d.id', ...($typed ? [] : ['d.'.$payload[0], 'CAST(CAST(d.dto_data AS JSON) AS VARCHAR) AS "dtoData"', $thumbnail('d')]), "split_part(d.core_id, ':', 2) AS \"coreCode\"", "'".$key."' AS \"datasetCode\"", $sourceUrl.' AS "'.ItemField::URL.'"', $title.' AS "'.ItemField::TITLE.'"', $description.' AS "'.ItemField::DESCRIPTION.'"', 'd.dto_type AS "'.ItemField::CONTENT_TYPE.'"'],
             'textColumns' => [$title, $description, $field(ItemField::SEARCH_SUMMARY)],
             'ftsFunction' => $ftsFunction, 'facetColumns' => $facetColumns, 'listFacets' => $listFacets, 'rangeFacets' => $rangeFacets,
             'sortColumns' => ['title:asc' => $title.' ASC NULLS LAST'],

@@ -149,6 +149,18 @@ final class FolioSearchIndexTest extends TestCase
         self::assertSame(0, $this->docs['folio_text']['test/paper:article:i1-a2']['imageCount']);
     }
 
+    public function testADeclaredDisplayRenditionIsTheThumbnailUnlessThePageIsOurMirror(): void
+    {
+        $this->newspaper('test/paper');
+        $db = new \PDO('sqlite:'.$this->folios->path('test/paper'));
+        $db->exec("UPDATE item SET dto_data = '{\"displayImageUrl\":\"https://example.org/800.jpg\"}' WHERE local_id IN ('i1-a1', 'i1-a2')");
+        $db->exec("UPDATE page SET url = 'https://example.org/full.jpg' WHERE row_id = 'test/paper:article:i1-a2'");
+        $this->index()->index('test/paper');
+
+        self::assertSame('s3://bucket/i1-a1-1.jpg', $this->docs['folio_text']['test/paper:article:i1-a1']['thumbnailUrl']);
+        self::assertSame('https://example.org/800.jpg', $this->docs['folio_text']['test/paper:article:i1-a2']['thumbnailUrl']);
+    }
+
     public function testRebuildReplacesInPlaceAndDropsVanishedRows(): void
     {
         $this->newspaper('test/paper');
